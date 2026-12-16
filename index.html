@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lector de documentos en voz alta</title>
+<meta name="claude:search" content="Lector de PDF y Word (.docx) que lee el texto en voz alta. Se abre un archivo, se elige la voz y la velocidad, y resalta la frase que se está leyendo. Texto a voz en español o inglés.">
+<style>
+:root{--bg:#eef2f6;--paper:#fff;--ink:#17263a;--mute:#5a6b80;--line:#cdd6e2;--blue:#1f5fbf;--mark:#ffe066;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101822;--paper:#19232f;--ink:#e6edf5;--mute:#9aabc0;--line:#324154;--blue:#7fb0ff;--mark:#6b5900;--on:#0c1622;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101822;--paper:#19232f;--ink:#e6edf5;--mute:#9aabc0;--line:#324154;--blue:#7fb0ff;--mark:#6b5900;--on:#0c1622;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:16px 16px 260px}
+h1{font-size:1.5rem;margin:4px 0 12px}
+button,select,.file{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px}
+.file{display:block;text-align:center;border:2px dashed var(--blue);cursor:pointer}
+.file input{position:absolute;opacity:0;width:1px}
+.file:focus-within,button:focus-visible{outline:3px solid var(--blue)}
+#estado{color:var(--mute)}
+#texto{font:1.1rem/1.75 Georgia,serif}
+#texto span{cursor:pointer}
+#texto span.on{background:var(--mark)}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+footer>div{max-width:648px;margin:auto;display:grid;gap:8px}
+select{width:100%}
+label{display:flex;gap:10px;align-items:center}
+input[type=range]{flex:1;accent-color:var(--blue)}
+.b{display:grid;grid-template-columns:1fr 2fr 1fr;gap:8px}
+#play{background:var(--blue);color:var(--on);border-color:var(--blue);font-weight:600}
+#inicio{position:fixed;inset:0;z-index:5;background:var(--bg);display:flex;flex-direction:column;justify-content:center;gap:12px;padding:24px max(24px,calc(50% - 200px));overflow:auto;text-align:center}
+#inicio[hidden]{display:none}
+#inicio h2{font:2.2rem/1.15 Georgia,serif;margin:0}
+#inicio p{color:var(--mute);margin:0 0 16px}
+#inicio button{overflow-wrap:anywhere}
+#cont{background:var(--blue);color:var(--on);border-color:var(--blue);font-weight:600}
+#caps{position:fixed;inset:0;z-index:6;overflow:auto;background:var(--bg);padding:16px}
+#caps button{display:block;width:100%;max-width:648px;margin:0 auto 8px;text-align:left}
+#caps button[aria-current]{border:3px solid var(--blue)}
+main{padding-bottom:320px}
+</style>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#1f5fbf">
+</head>
+<body>
+<div id="inicio">
+<h2><mark style="background:var(--mark);color:inherit">Lector en voz alta</mark></h2>
+<p>Escucha tus documentos y sigue donde te quedaste.</p>
+<button id="cont" hidden>Continuar leyendo</button>
+<button id="nuevo">Abrir un PDF o Word</button>
+</div>
+<div id="caps" hidden></div>
+<main>
+<button id="casa">Inicio</button>
+<h1>Lector en voz alta</h1>
+<label class="file">Abrir un PDF o Word<input id="pdf" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
+<p id="estado" role="status">Abre un archivo. Luego toca cualquier frase para leer desde ahí.</p>
+<div id="texto"></div>
+</main>
+<footer><div>
+<div id="aviso" role="alert"></div>
+<div style="display:flex;gap:8px"><button id="lista" style="flex:1">Capítulos</button><button id="gf" style="flex:1">Guardar frase</button><button id="mf" style="flex:1">Mis frases</button></div>
+<select id="voz" aria-label="Voz"></select>
+<label>Velocidad <input id="vel" type="range" min="0.5" max="2.5" step="0.1" value="1"><output id="n">1.0×</output></label>
+<div class="b"><button id="ant">Anterior</button><button id="play">Reproducir</button><button id="sig">Siguiente</button></div>
+</div></footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), tts=window.speechSynthesis;
+let frases=[],i=0,hablando=false,turno=0,voces=[],carga=0;
+const decir=t=>$('estado').textContent=t;
+const leer=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const guardar=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+
+function cargarVoces(){
+  if(!tts)return;
+  const nota=v=>(/natural|neural|premium|enhanced|mejorad|google/i.test(v.name)?0:2)+(v.lang.startsWith('es')?0:1);
+  voces=tts.getVoices().slice().sort((a,b)=>nota(a)-nota(b)||a.lang.localeCompare(b.lang));
+  $('voz').replaceChildren(...voces.map(v=>new Option(v.name+' ('+v.lang+')',v.voiceURI)));
+  const g=leer('voz');
+  if(voces.some(v=>v.voiceURI===g))$('voz').value=g;
+}
+function marcar(){
+  document.querySelector('.on')?.classList.remove('on');
+  const s=frases[i];
+  if(s){s.classList.add('on');s.scrollIntoView({block:'center'});guardar('pos',i)}
+}
+function parar(){turno++;hablando=false;tts?.cancel();$('play').textContent='Reproducir'}
+function hablar(sinVoz){
+  if(!tts)return decir('Este navegador no tiene voz. Prueba en Chrome, Edge o Safari.');
+  if(!frases.length)return decir('Primero abre un archivo.');
+  const t=++turno;
+  if(tts.speaking||tts.pending)tts.cancel();
+  hablando=true;$('play').textContent='Pausar';$('aviso').textContent='';marcar();
+  const u=new SpeechSynthesisUtterance(frases[i].textContent);
+  const v=!sinVoz&&voces.find(v=>v.voiceURI===$('voz').value);
+  if(v){u.voice=v;u.lang=v.lang}
+  u.rate=+$('vel').value;
+  u.onend=()=>{if(t!==turno)return;if(i<frases.length-1){i++;hablar()}else{parar();i=0}};
+  let empezo=false;
+  const fallo=()=>{
+    if(t!==turno)return;
+    if(v)return hablar(true);
+    parar();$('aviso').textContent='La voz no responde aquí. Abre el lector en Safari o Chrome y sube el volumen.';
+  };
+  u.onstart=()=>empezo=true;
+  u.onerror=fallo;
+  window.actual=u;
+  tts.speak(u);
+  tts.resume();
+  setTimeout(()=>{if(!empezo)fallo()},4000);
+}
+function ir(n){
+  if(!frases.length)return;
+  i=Math.max(0,Math.min(frases.length-1,n));
+  hablando?hablar():marcar();
+}
+$('play').onclick=()=>hablando?parar():hablar();
+$('ant').onclick=()=>ir(i-1);
+$('sig').onclick=()=>ir(i+1);
+$('vel').oninput=()=>$('n').textContent=(+$('vel').value).toFixed(1)+'×';
+$('vel').onchange=()=>{guardar('vel',$('vel').value);if(hablando)hablar()};
+$('voz').onchange=()=>{guardar('voz',$('voz').value);if(hablando)hablar()};
+const bd=(modo,fn)=>new Promise((ok,no)=>{
+  const r=indexedDB.open('lector',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('a');
+  r.onerror=()=>no(r.error);
+  r.onsuccess=()=>{
+    const tx=r.result.transaction('a',modo),q=fn(tx.objectStore('a'));
+    tx.oncomplete=()=>ok(q.result);
+    tx.onerror=tx.onabort=()=>no(tx.error);
+  };
+});
+$('pdf').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  guardar('pos',0);
+  ver(false);
+  bd('readwrite',s=>s.put(f,'pdf')).catch(()=>bd('readwrite',s=>s.delete('pdf')).catch(()=>{}));
+  abrir(f,0);
+};
+async function abrir(f,inicio){
+  const c=++carga;
+  caps=[];antes=null;archivo=f.name;
+  $('cont').hidden=false;$('cont').textContent='Continuar: '+f.name;
+  parar();frases=[];i=0;$('texto').replaceChildren();decir('Cargando…');
+  try{
+    const datos=await f.arrayBuffer();
+    let doc;
+    if(/\.docx$/i.test(f.name)){
+      const ps=(await mammoth.extractRawText({arrayBuffer:datos})).value.split(/\n+/).filter(x=>x.trim());
+      doc={numPages:ps.length,getPage:async p=>({getTextContent:async()=>({items:[{str:ps[p-1]}]})})};
+    }else doc=await pdfjsLib.getDocument({data:datos,isEvalSupported:false}).promise;
+    const nuevo=!inicio,veces={};
+    const margen=(pg,x)=>pg.view&&x.str.trim()&&(x.transform[5]>pg.view[3]*.93||x.transform[5]<pg.view[3]*.07);
+    const clave=x=>x.str.trim().replace(/\d+/g,'#');
+    for(let p=1;p<=Math.min(12,doc.numPages);p++){
+      const pg=await doc.getPage(p);
+      if(!pg.view)break;
+      const ks=new Set((await pg.getTextContent()).items.filter(x=>margen(pg,x)).map(clave));
+      ks.forEach(k=>veces[k]=(veces[k]||0)+1);
+    }
+    for(let p=1;p<=doc.numPages;p++){
+      const pg=await doc.getPage(p);
+      const items=(await pg.getTextContent()).items.filter(x=>!/N3wth3rk|InmortalLibrary/i.test(x.str)&&!(margen(pg,x)&&veces[clave(x)]>=3));
+      if(c!==carga)return;
+      const t=items.map(x=>x.str+(x.hasEOL?' ':'')).join('').replace(/\s+/g,' ').trim();
+      const par=document.createElement('p');
+      const desde=frases.length;
+      for(const bloque of t.match(/[^.!?]+[.!?]*\s*/g)||[])
+        for(const trozo of bloque.match(/.{1,220}(\s|$)|.{1,220}/g)||[]){
+          const s=document.createElement('span');
+          s.textContent=trozo;
+          const n=frases.push(s)-1;
+          s.onclick=()=>{i=n;hablar()};
+          par.append(s);
+        }
+      $('texto').append(par);
+      const cap=t.match(/^(chapter|cap[ií]tulo)\s*\d+\b/i);
+      if(cap&&frases.length>desde)caps.push([desde,items.filter(x=>x.height>15).map(x=>x.str).join(' ').replace(/\s+/g,' ').trim()||cap[0]]);
+      if(nuevo&&!hablando&&p<=10&&/^(chapter|cap[ií]tulo)\s*1\b/i.test(t)){i=desde;marcar()}
+      if(inicio&&frases.length>inicio){if(!hablando){i=inicio;marcar()}inicio=0}
+      decir('Cargando… '+p+' de '+doc.numPages);
+    }
+    decir(frases.length?f.name+' listo.':'Este archivo no tiene texto que leer (si es un escaneo, pásalo por un OCR).');
+  }catch(err){decir('No se pudo abrir el archivo. Usa PDF o .docx, sin contraseña y que no esté dañado.')}
+};
+let caps=[],antes=null;
+function panel(si){
+  $('caps').hidden=!si;
+  document.querySelector('main').inert=document.querySelector('footer').inert=si;
+}
+function saltar(n){panel(false);i=n;hablando?hablar():marcar()}
+$('lista').onclick=()=>{
+  const boton=(txt,fn)=>{const b=document.createElement('button');b.textContent=txt;b.onclick=fn;return b};
+  let actual=-1;
+  caps.forEach((c,k)=>{if(c[0]<=i)actual=k});
+  const bs=caps.map(c=>boton(c[1],()=>{antes=i;saltar(c[0])}));
+  bs[actual]?.setAttribute('aria-current','true');
+  const extra=[boton('Cerrar',()=>panel(false))];
+  if(antes!==null)extra.push(boton('Volver a donde iba',()=>{const n=antes;antes=i;saltar(n)}));
+  $('caps').replaceChildren(...extra,...bs);
+  if(!caps.length)$('caps').append('Todavía no encuentro capítulos. Si el libro sigue cargando, espera un poco.');
+  panel(true);
+  $('caps').scrollTop=0;
+  bs[actual]?.scrollIntoView({block:'center'});
+};
+let archivo='';
+const frasesG=()=>{try{return JSON.parse(leer('frases'))||[]}catch(e){return []}};
+$('gf').onclick=()=>{
+  const s=frases[i];if(!s)return;
+  const g=frasesG(),x={a:archivo,n:i,t:s.textContent.trim()};
+  if(!g.some(y=>y.a===x.a&&y.t===x.t))g.unshift(x);
+  guardar('frases',JSON.stringify(g));
+  $('aviso').textContent=frasesG().some(y=>y.a===x.a&&y.t===x.t)?'Frase guardada.':'No se pudo guardar en este navegador.';
+};
+$('mf').onclick=function ver_frases(){
+  const boton=(txt,fn)=>{const b=document.createElement('button');b.textContent=txt;b.onclick=fn;return b};
+  const g=frasesG();
+  $('caps').replaceChildren(boton('Cerrar',()=>panel(false)));
+  if(!g.length)$('caps').append('Aún no tienes frases. Toca una en el texto y luego «Guardar frase».');
+  g.forEach((x,k)=>{
+    const ir_a=boton('“'+x.t+'”',()=>{
+      if(x.a===archivo&&frases[x.n]){antes=i;saltar(x.n)}
+      else ir_a.textContent='Abre '+x.a+' para ir a esta frase.';
+    });
+    const q=boton('Borrar esta frase',()=>{g.splice(k,1);guardar('frases',JSON.stringify(g));ver_frases()});
+    q.style.cssText='width:auto;margin:0 auto 20px';
+    $('caps').append(ir_a,q);
+  });
+  panel(true);
+};
+function ver(si){
+  $('inicio').hidden=!si;
+  document.querySelector('main').inert=document.querySelector('footer').inert=si;
+}
+$('cont').onclick=()=>{ver(false);marcar()};
+$('nuevo').onclick=()=>{$('pdf').value='';$('pdf').click()};
+$('casa').onclick=()=>{parar();ver(true)};
+ver(true);
+const vg=leer('vel');
+if(vg){$('vel').value=vg;$('vel').oninput()}
+bd('readonly',s=>s.get('pdf')).then(f=>{if(f&&!carga)abrir(f,+leer('pos')||0)}).catch(()=>{});
+cargarVoces();
+if(tts)tts.onvoiceschanged=cargarVoces;
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script>
+</body>
+</html>
